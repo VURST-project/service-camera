@@ -12,6 +12,12 @@ Unityのメインスレッドで `new CameraService(new PreferredCameraDriver(wi
 
 優先ドライバーの `IsRunning` は起動・切り替え中も含む。メインスレッドから `TryReadFrame` をポーリングし、`CameraProviderName`、`CameraStatus`、`IsStopping` で状態を表示できる。停止すると直ちにフレームが無効になり、応答しないドライバーのネイティブ停止が完了するまで次のネイティブ／フォールバックストリームは起動しない。FPSの要求値は実測値を保証しない。実デバイスでの動作と内部パラメータの取得可否は、明示的な実機検証が必要。
 
+## 物理カメラの制御（任意）
+
+選択したMedia Foundationストリームの取得中に、`CameraService.Controls` が実際のデバイスから取得した制御項目の読み取り専用スナップショットを返す。範囲・刻み・既定値・現在値・自動／手動の対応状況を含む。同じソースの任意の [IKsControl](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ks/nf-ks-ikscontrol-ksproperty) または互換IAMCameraControl/IAMVideoProcAmpインターフェースを使い、別ストリームやフィルタは作成しない。非対応・取得不能・非連続の範囲、フォールバック時のデバイスは表示対象外。値の単位はドライバー依存であり、物理量を推定しない。
+
+`TrySetControl(kind, value, mode)` は利用者が明示的に操作した場合のみ呼び出す。要求の受理は変更成功を意味しない。カメラの取得ワーカーに項目ごと最新1件をキューし、`Controls` と `ControlStatus` で読戻しを確認する。手動値は取得した範囲に制限して刻みに丸め、自動の場合は既定値を使用する。項目取得・撮影開始・停止時の自動書き込みや設定の永続化は行わない。停止時に項目と待機中の要求を破棄し、処理中のネイティブ操作は既存の停止フェンス内で完了する。実デバイスでの対応状況と動作確認には明示的な実機検証が必要。
+
 ## 契約検証
 
 plugin-sdkを指定コミットで隣のVURST-plugin-sdkディレクトリにcloneし、`dotnet run --project Tests~/CameraTests/CameraTests.csproj` を実行。CIではLinuxとWindowsでサービスのライフサイクル、ネイティブとフォールバックの模擬切り替え・順序維持、ピンホールモデルの読み取り、符号付きピッチのRGB変換を検証する。Windowsでシステムコンポーネントが利用可能な場合は、Media Foundationの属性・合成サンプルバッファの変換も検証する。テストで実カメラは開かない。

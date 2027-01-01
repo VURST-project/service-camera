@@ -14,7 +14,7 @@ namespace Vurst.Camera
 
     /// <summary>Prefer a single native Windows stream. Main-thread fallback is allowed only after
     /// native capture and shutdown have both ended. Duplicate names are never guessed.</summary>
-    public sealed partial class PreferredCameraDriver : ICameraDriver, ICameraMetadataProvider, ICameraStatusProvider
+    public sealed partial class PreferredCameraDriver : ICameraDriver, ICameraMetadataProvider, ICameraStatusProvider, ICameraControlProvider
     {
         readonly ICameraDriver _native,_fallback;
         readonly Dictionary<string,Route> _routes=new Dictionary<string,Route>(StringComparer.Ordinal);
@@ -37,6 +37,10 @@ namespace Vurst.Camera
         public bool IsStopping=>!IsRunning&&NativeBusy;
         public CameraIntrinsics? Intrinsics=>IsRunning&&_nativeMode&&!_nativeCancelled&&_native.IsRunning?
             (_native as ICameraMetadataProvider)?.Intrinsics:null;
+        ICameraControlProvider ControlProvider=>IsRunning&&_nativeMode&&!_nativeCancelled&&_native.IsRunning?_native as ICameraControlProvider:null;
+        public IReadOnlyList<CameraControlInfo> Controls=>ControlProvider?.Controls??Array.Empty<CameraControlInfo>();
+        public string ControlStatus=>ControlProvider?.ControlStatus??"Camera controls unavailable";
+        public bool TrySetControl(CameraControlKind kind,int value,CameraControlMode mode)=>ControlProvider?.TrySetControl(kind,value,mode)==true;
         public string CameraProviderName=>!IsRunning?"":_nativeMode?"Media Foundation":"Unity WebCamTexture";
         public string CameraStatus {get;private set;}="Camera off";
         public IReadOnlyList<CameraDevice> ListDevices()

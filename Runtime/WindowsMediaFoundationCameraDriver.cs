@@ -15,13 +15,17 @@ namespace Vurst.Camera
 
     /// <summary>Windows source reader camera. Capture starts only after explicit TryStart; native IO stays on an MTA worker.
     /// One bounded latest-frame mailbox; no extra stream is opened to query intrinsics.</summary>
-    public sealed class WindowsMediaFoundationCameraDriver : IAsyncCameraDriver, ICameraMetadataProvider
+    public sealed class WindowsMediaFoundationCameraDriver : IAsyncCameraDriver, ICameraMetadataProvider, ICameraControlProvider
     {
         readonly int _width,_height,_fps;
         readonly Func<double> _clock;
         readonly object _gate=new object();
         Thread _worker;
         CameraFrame _latest;
+        readonly CameraControlMailbox _controls=new CameraControlMailbox();
+        public IReadOnlyList<CameraControlInfo> Controls=>_controls.Controls;
+        public string ControlStatus=>_controls.Status;
+        public bool TrySetControl(CameraControlKind kind,int value,CameraControlMode mode)=>_controls.TrySet(kind,value,mode);
         CameraIntrinsics? _intrinsics,_readIntrinsics;
         bool _requested,_disposed;
         long _sequence;
@@ -55,10 +59,10 @@ namespace Vurst.Camera
                 if(!Supported||_worker!=null||string.IsNullOrWhiteSpace(deviceId))return false;
                 double now=_clock();if(now<0||double.IsNaN(now)||double.IsInfinity(now))return false;
                 if(Interlocked.CompareExchange(ref _nativeWorkerClaim,1,0)!=0)return false;
-                _requested=true;_latest=null;_intrinsics=null;_readIntrinsics=null;
+                _requested=true;_latest=null;_intrinsics=null;_readIntrinsics=null;_controls.Start();
                 _worker=new Thread(()=>Capture(deviceId,now)){Name="VURST Windows camera capture",IsBackground=true};
                 try{_worker.Start();return true;}
-                catch{_worker=null;_requested=false;Interlocked.Exchange(ref _nativeWorkerClaim,0);return false;}
+                catch{_worker=null;_requested=false;_controls.Stop();Interlocked.Exchange(ref _nativeWorkerClaim,0);return false;}
             }
         }
         public bool TryReadFrame(out CameraFrame frame)
@@ -76,6 +80,7 @@ namespace Vurst.Camera
             IntPtr source=IntPtr.Zero,reader=IntPtr.Zero;
             MfNative.Scope scope=null;
             MfReadCallback callback=null;
+            MfCameraControls controlBackend=null;
             bool requestedSample=false;
             try
             {
@@ -124,6 +129,18 @@ namespace Vurst.Camera
                         var frame=new CameraFrame(format.Width,format.Height,format.Rotation,true,
                             _sequence++,start+timer.Elapsed.TotalSeconds,rgba);
                         lock(_gate)if(_requested&&!_disposed){_latest=frame;_intrinsics=current;}
+                        // Discover only after the first successful frame. Optional controls may be slow:
+                        // keep them on the source-owning worker, one property per captured frame.
+                        if(Requested)
+                        {
+                            controlBackend??=new MfCameraControls(source);
+                            if(_controls.Step(controlBackend))
+                            {
+                                // Zoom/focus/position controls can change camera intrinsics.
+                                // Re-query the stream model, never carry a pre-control model forward.
+                                modelStream=uint.MaxValue;streamModel=null;
+                            }
+                        }
                     }
                     finally{MfNative.Release(ref sample);}
                 }
@@ -132,11 +149,12 @@ namespace Vurst.Camera
             catch(Exception) { }
             finally
             {
-                lock(_gate){_requested=false;_latest=null;_intrinsics=null;_readIntrinsics=null;}
+                lock(_gate){_requested=false;_latest=null;_intrinsics=null;_readIntrinsics=null;_controls.Stop();}
                 // The Source Reader owns source shutdown by default. Never call source.Shutdown
                 // concurrently with a reader read/flush or before releasing an existing reader.
                 try
                 {
+                    try{controlBackend?.Dispose();}catch(Exception){}
                     callback?.Cancel();
                     if(reader!=IntPtr.Zero&&requestedSample)
                     {
@@ -228,7 +246,7 @@ namespace Vurst.Camera
         {
             lock(_gate)
             {
-                _requested=false;_latest=null;_intrinsics=null;_readIntrinsics=null;
+                _requested=false;_latest=null;_intrinsics=null;_readIntrinsics=null;_controls.Stop();
                 // Cancellation is observed by the owner worker. No COM calls or waits
                 // on the UI thread and no out-of-band shutdown of an active source.
             }
