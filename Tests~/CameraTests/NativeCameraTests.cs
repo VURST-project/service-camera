@@ -88,6 +88,18 @@ internal static class NativeCameraTests
         }
         finally{Marshal.FreeHGlobal(data);}
 
+        using(var cb=new MfReadCallback())
+        {
+            Check(!cb.Wait(1),"callback initially empty");
+            cb.OnReadSample(0,1,2,3,IntPtr.Zero);
+            Check(cb.Wait(10),"callback signals ready");
+            cb.Take(out var hr,out var stream,out var flags,out var ptr);
+            Check(hr==0&&stream==1&&flags==2&&ptr==IntPtr.Zero&&!cb.Wait(1),"callback transfers result exactly once");
+            cb.Cancel();cb.OnReadSample(0,1,2,3,IntPtr.Zero);
+            Check(!cb.Wait(1),"cancel rejects late sample");
+            cb.OnFlush(0);Check(cb.WaitForFlush(10),"flush acknowledgement");
+        }
+
         // Windows native calls without enumerating, activating, or reading a real camera.
         bool windows=RuntimeInformation.IsOSPlatform(OSPlatform.Windows);
         bool mfAvailable=false;
