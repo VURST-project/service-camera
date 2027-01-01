@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
 using UnityEngine;
 using Vurst.PluginSdk;
 
@@ -10,7 +11,6 @@ namespace Vurst.Camera
     {
         WebCamTexture _texture;
         Color32[] _pixels;
-        byte[] _rgba;
         long _sequence;
         int _lastFrame = -1;
         bool _disposed;
@@ -58,24 +58,21 @@ namespace Vurst.Camera
             int count = width * height;
             if (_pixels == null || _pixels.Length != count)
             {
-                _pixels = new Color32[count]; _rgba = new byte[count*4];
+                _pixels = new Color32[count];
             }
             _pixels = _texture.GetPixels32(_pixels);
-            for (int i=0;i<count;i++)
-            {
-                int j=i*4; var pixel = _pixels[i];
-                _rgba[j]=pixel.r; _rgba[j+1]=pixel.g; _rgba[j+2]=pixel.b; _rgba[j+3]=pixel.a;
-            }
+            // Color32 is tightly packed RGBA8. CameraFrame copies the span once for immutable ownership.
+            var rgba=MemoryMarshal.AsBytes(_pixels.AsSpan());
             _lastFrame = Time.frameCount;
             int rotation = ((_texture.videoRotationAngle % 360) + 360) % 360;
             frame = new CameraFrame(width,height,rotation,_texture.videoVerticallyMirrored,
-                _sequence++,Time.realtimeSinceStartupAsDouble,_rgba);
+                _sequence++,Time.realtimeSinceStartupAsDouble,rgba);
             return true;
         }
         public void Stop()
         {
             if (_texture) { _texture.Stop(); UnityEngine.Object.Destroy(_texture); }
-            _texture=null; _pixels=null; _rgba=null;
+            _texture=null; _pixels=null;
         }
         public void Dispose() { if (_disposed) return; Stop(); _disposed=true; }
     }
