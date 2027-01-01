@@ -14,7 +14,7 @@ Require(s.TryReadFrame(out var f) && f.Sequence==1 && pre==1&&post==1,"pipeline"
 try { s.SelectDevice("other"); throw new Exception("running selection accepted"); } catch(InvalidOperationException){}
 s.Stop(); Require(!s.TryReadFrame(out _) && !s.IsRunning,"stop prevents reads");
 s.Dispose(); Require(d.Disposed && !s.IsRunning,"dispose");
-Console.WriteLine("7 camera service checks passed");
+Console.WriteLine("7 camera service checks passed; "+NativeCameraTests.Run()+" native/fallback checks passed");
 static void Require(bool pass,string name){if(!pass) throw new Exception(name);}
 sealed class FakeDriver : ICameraDriver
 {
