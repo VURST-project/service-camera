@@ -14,7 +14,7 @@ Require(s.TryReadFrame(out var f) && f.Sequence==1 && pre==1&&post==1,"pipeline"
 try { s.SelectDevice("other"); throw new Exception("running selection accepted"); } catch(InvalidOperationException){}
 s.Stop(); Require(!s.TryReadFrame(out _) && !s.IsRunning,"stop prevents reads");
 s.Dispose(); Require(d.Disposed && !s.IsRunning,"dispose");
-Console.WriteLine("7 camera service checks passed; "+NativeCameraTests.Run()+" native/fallback checks passed");
+Console.WriteLine("7 camera service checks passed; "+NativeCameraTests.Run()+" native/fallback checks passed; "+CameraControlTests.Run()+" device-control checks passed");
 // Explicit local opt-in only; never run this in CI. Frames are not stored or printed.
 if(Array.IndexOf(args,"--live-cycle")>=0)
 {

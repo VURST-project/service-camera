@@ -14,7 +14,7 @@ namespace Vurst.Camera
         void Stop();
     }
 
-    public sealed class CameraService : ICameraService
+    public sealed class CameraService : ICameraService, ICameraControlProvider
     {
         readonly ICameraDriver _driver;
         readonly ServicePipeline<CameraFrame> _pipeline;
@@ -27,6 +27,10 @@ namespace Vurst.Camera
         public string CameraProviderName => IsRunning ? (_driver as ICameraMetadataProvider)?.CameraProviderName ?? "Camera" : "";
         public string CameraStatus => (_driver as ICameraStatusProvider)?.CameraStatus ?? (IsRunning ? "Camera active" : "Camera off");
         public bool IsStopping => (_driver as ICameraStatusProvider)?.IsStopping ?? false;
+        public IReadOnlyList<CameraControlInfo> Controls => IsRunning ? (_driver as ICameraControlProvider)?.Controls ?? Array.Empty<CameraControlInfo>() : Array.Empty<CameraControlInfo>();
+        public string ControlStatus => IsRunning ? (_driver as ICameraControlProvider)?.ControlStatus ?? "Camera controls unavailable" : "Camera controls unavailable";
+        public bool TrySetControl(CameraControlKind kind,int value,CameraControlMode mode)=>
+            IsRunning&&(_driver as ICameraControlProvider)?.TrySetControl(kind,value,mode)==true;
         public CameraService(ICameraDriver driver, ServicePipeline<CameraFrame> pipeline = null)
         {
             _driver = driver ?? throw new ArgumentNullException(nameof(driver));
