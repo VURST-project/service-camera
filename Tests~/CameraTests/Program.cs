@@ -15,6 +15,32 @@ try { s.SelectDevice("other"); throw new Exception("running selection accepted")
 s.Stop(); Require(!s.TryReadFrame(out _) && !s.IsRunning,"stop prevents reads");
 s.Dispose(); Require(d.Disposed && !s.IsRunning,"dispose");
 Console.WriteLine("7 camera service checks passed; "+NativeCameraTests.Run()+" native/fallback checks passed");
+// Explicit local opt-in only; never run this in CI. Frames are not stored or printed.
+if(Array.IndexOf(args,"--live-cycle")>=0)
+{
+    var clock=System.Diagnostics.Stopwatch.StartNew();
+    using var camera=new WindowsMediaFoundationCameraDriver(640,480,30,()=>clock.Elapsed.TotalSeconds);
+    var devices=camera.ListDevices();
+    string id=Environment.GetEnvironmentVariable("VURST_TEST_CAMERA_ID");
+    if(string.IsNullOrWhiteSpace(id)&&devices.Count==1)id=devices[0].Id;
+    Require(!string.IsNullOrWhiteSpace(id),"Select explicit camera for live test");
+    for(int i=0;i<3;i++)
+    {
+        Require(camera.TryStart(id),"Live device start accepted");
+        var until=clock.Elapsed.TotalSeconds+8;
+        int frames=0;
+        while(camera.IsRunning&&clock.Elapsed.TotalSeconds<until&&frames<8)
+        {
+            if(camera.TryReadFrame(out var _))frames++;
+            System.Threading.Thread.Sleep(15);
+        }
+        camera.Stop();
+        Require(!camera.IsRunning&&!camera.TryReadFrame(out _),"No frame after stop");
+        Require(System.Threading.SpinWait.SpinUntil(()=>!camera.Busy,6000),"Live camera release fence");
+        Require(frames>=8,"Live frames received");
+        Console.WriteLine("LIVE_CAMERA_CYCLE_PASS "+(i+1));
+    }
+}
 static void Require(bool pass,string name){if(!pass) throw new Exception(name);}
 sealed class FakeDriver : ICameraDriver
 {

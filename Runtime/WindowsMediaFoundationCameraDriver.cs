@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Threading;
-using System.Threading.Tasks;
 using Vurst.PluginSdk;
 
 namespace Vurst.Camera
@@ -22,8 +21,6 @@ namespace Vurst.Camera
         readonly Func<double> _clock;
         readonly object _gate=new object();
         Thread _worker;
-        Task _shutdownTask;
-        IntPtr _source;
         CameraFrame _latest;
         CameraIntrinsics? _intrinsics,_readIntrinsics;
         bool _requested,_disposed;
@@ -78,14 +75,16 @@ namespace Vurst.Camera
             var timer=Stopwatch.StartNew();
             IntPtr source=IntPtr.Zero,reader=IntPtr.Zero;
             MfNative.Scope scope=null;
+            MfReadCallback callback=null;
+            bool requestedSample=false;
             try
             {
                 scope=new MfNative.Scope();
                 if(!Requested)return;
                 source=MfNative.OpenSource(id);
-                lock(_gate)_source=source;
                 if(!Requested)return;
-                reader=MfNative.OpenReader(source);
+                callback=new MfReadCallback();
+                reader=MfNative.OpenReader(source,callback);
                 MfNative.SelectVideo(reader);
                 Configure(reader);
                 var format=CurrentFormat(reader);
@@ -97,8 +96,12 @@ namespace Vurst.Camera
                     IntPtr sample=IntPtr.Zero;
                     try
                     {
-                        MfNative.Read(reader,out uint stream,out uint flags,out sample);
+                        MfNative.ReadAsync(reader);requestedSample=true;
+                        // The capture worker can observe stop even if a device never returns a frame.
+                        while(Requested&&!callback.Wait(50)){}
                         if(!Requested)break;
+                        callback.Take(out int status,out uint stream,out uint flags,out sample);
+                        requestedSample=false;MfNative.Check(status,"Read camera callback");
                         if((flags&(MfNative.ReaderError|MfNative.EndOfStream))!=0)break;
                         if((flags&(MfNative.NativeTypeChanged|MfNative.CurrentTypeChanged))!=0)
                         {format=CurrentFormat(reader);modelStream=uint.MaxValue;}
@@ -129,20 +132,25 @@ namespace Vurst.Camera
             catch(Exception) { }
             finally
             {
-                Task cancel;
-                lock(_gate){_requested=false;_latest=null;_intrinsics=null;_readIntrinsics=null;_source=IntPtr.Zero;cancel=_shutdownTask;}
+                lock(_gate){_requested=false;_latest=null;_intrinsics=null;_readIntrinsics=null;}
+                // The Source Reader owns source shutdown by default. Never call source.Shutdown
+                // concurrently with a reader read/flush or before releasing an existing reader.
                 try
                 {
-                    // Wait on the background worker only. If a driver hangs in shutdown, Busy
-                    // stays true and the preferred driver must not start a second stream.
-                    if(cancel!=null)cancel.GetAwaiter().GetResult();
+                    callback?.Cancel();
+                    if(reader!=IntPtr.Zero&&requestedSample)
+                    {
+                        try{MfNative.Flush(reader);callback.WaitForFlush(2000);}
+                        catch(Exception){}
+                    }
+                    if(reader!=IntPtr.Zero)MfNative.Release(ref reader);
                     else MfNative.ShutdownSource(source);
                 }
-                catch(Exception) { }
+                catch(Exception){}
                 finally
                 {
-                    try{MfNative.Release(ref reader);MfNative.Release(ref source);}
-                    finally{try{scope?.Dispose();}finally{lock(_gate){_worker=null;_shutdownTask=null;Interlocked.Exchange(ref _nativeWorkerClaim,0);}}}
+                    try{MfNative.Release(ref source);callback?.Dispose();}
+                    finally{try{scope?.Dispose();}finally{lock(_gate){_worker=null;Interlocked.Exchange(ref _nativeWorkerClaim,0);}}}
                 }
             }
         }
@@ -221,19 +229,8 @@ namespace Vurst.Camera
             lock(_gate)
             {
                 _requested=false;_latest=null;_intrinsics=null;_readIntrinsics=null;
-                if(_source==IntPtr.Zero||_shutdownTask!=null)return;
-                // ReadSample may be blocked by a camera. Shut down its source from a retained
-                // pointer on another MTA, never on Unity's main thread. No new stream until idle.
-                var retained=_source;MfNative.AddRef(retained);
-                try
-                {
-                    _shutdownTask=Task.Run(()=>
-                    {
-                        try{using var scope=new MfNative.Scope(false);MfNative.ShutdownSource(retained);}
-                        finally{MfNative.Release(ref retained);}
-                    });
-                }
-                catch{MfNative.Release(ref retained);}
+                // Cancellation is observed by the owner worker. No COM calls or waits
+                // on the UI thread and no out-of-band shutdown of an active source.
             }
         }
         public void Dispose(){lock(_gate){if(_disposed)return;Stop();_disposed=true;}}

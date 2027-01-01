@@ -1,12 +1,13 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using System.Threading;
 using Vurst.PluginSdk;
 
 namespace Vurst.Camera
 {
     /// <summary>Small desktop Media Foundation ABI surface. Method slots follow the Windows SDK mfobjects/mfidl/mfreadwrite headers.
-    /// Native pointers own one reference and are always released on the capture MTA, except a retained MTA cancellation reference.</summary>
+    /// Native source and reader pointers are released on the capture MTA. The callback retains one sample reference for the worker.</summary>
     internal static class MfNative
     {
         internal const uint FirstVideo=0xfffffffc, AllStreams=0xfffffffe;
@@ -16,6 +17,7 @@ namespace Vurst.Camera
             DeviceLink=new Guid("58f0aad8-22bf-4f8a-bb3d-d2c4978c6e2f"),
             FriendlyName=new Guid("60d0e559-52f8-4fa2-bbce-acdb34a8ec01"),
             VideoProcessing=new Guid("fb394f3d-ccf1-42ee-bbb3-f9b845d5681d"),
+            AsyncCallback=new Guid("1e3dbeac-bb43-4c35-b507-cd644464c965"),
             MajorType=new Guid("48eba18e-f8c9-4687-bf11-0a74c9f96a8f"),
             Video=new Guid("73646976-0000-0010-8000-00aa00389b71"),
             Subtype=new Guid("f7e34c9a-42e8-4714-b74b-cb29d72c35e5"),
@@ -81,7 +83,9 @@ namespace Vurst.Camera
         [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int Select(IntPtr p,uint stream,int enabled);
         [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int GetNativeType(IntPtr p,uint stream,uint index,out IntPtr result);
         [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int SetCurrentType(IntPtr p,uint stream,IntPtr reserved,IntPtr type);
-        [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int ReadSample(IntPtr p,uint stream,uint flags,out uint actualStream,out uint resultFlags,out long time,out IntPtr sample);
+        [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int ReadSample(IntPtr p,uint stream,uint flags,IntPtr actualStream,IntPtr resultFlags,IntPtr time,IntPtr sample);
+        [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int FlushReader(IntPtr p,uint stream);
+        [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int SetUnknown(IntPtr p,ref Guid key,IntPtr value);
         [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int StreamDescriptor(IntPtr p,uint index,out int selected,out IntPtr desc);
         [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int LockBuffer(IntPtr p,out IntPtr data,out uint capacity,out uint length);
         [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int Lock2DSize(IntPtr p,uint flags,out IntPtr row0,out int stride,out IntPtr start,out uint length);
@@ -149,13 +153,16 @@ namespace Vurst.Camera
             try{PutGuid(attrs,SourceType,VideoCapture);PutString(attrs,DeviceLink,id);Check(MFCreateDeviceSource(attrs,out var p),"Open selected camera");return p;}
             finally{Release(ref attrs);}
         }
-        internal static IntPtr OpenReader(IntPtr source)
+        internal static IntPtr OpenReader(IntPtr source, MfReadCallback callback)
         {
             var attrs=CreateAttributes();
             try
             {
                 // Limited RGB32 color conversion only; no resizing or frame-rate conversion.
                 PutU32(attrs,VideoProcessing,1);
+                IntPtr ptr=Marshal.GetComInterfaceForObject(callback,typeof(IMfReadCallback));
+                try{var key=AsyncCallback;Check(Fn<SetUnknown>(attrs,27)(attrs,ref key,ptr),"Set reader callback");}
+                finally{Marshal.Release(ptr);}
                 Check(MFCreateSourceReaderFromMediaSource(source,attrs,out var p),"Create camera source reader");
                 return p;
             }
@@ -169,8 +176,10 @@ namespace Vurst.Camera
         internal static bool TryNativeType(IntPtr reader,uint index,out IntPtr type)=>Fn<GetNativeType>(reader,5)(reader,FirstVideo,index,out type)>=0;
         internal static void SetType(IntPtr reader,IntPtr type)=>Check(Fn<SetCurrentType>(reader,7)(reader,FirstVideo,IntPtr.Zero,type),"Set camera media type");
         internal static IntPtr CurrentType(IntPtr reader){Check(Fn<U32OutPtr>(reader,6)(reader,FirstVideo,out var p),"Get negotiated camera media type");return p;}
-        internal static void Read(IntPtr reader,out uint stream,out uint flags,out IntPtr sample)=>
-            Check(Fn<ReadSample>(reader,9)(reader,FirstVideo,0,out stream,out flags,out _,out sample),"Read camera sample");
+        internal static void ReadAsync(IntPtr reader)=>
+            Check(Fn<ReadSample>(reader,9)(reader,FirstVideo,0,IntPtr.Zero,IntPtr.Zero,IntPtr.Zero,IntPtr.Zero),"Read camera sample asynchronously");
+        internal static void Flush(IntPtr reader)=>
+            Check(Fn<FlushReader>(reader,10)(reader,AllStreams),"Flush camera reader");
         internal static void ShutdownSource(IntPtr source){if(source!=IntPtr.Zero)Fn<One>(source,12)(source);}
         internal static CameraIntrinsics? ReadStreamIntrinsics(IntPtr source,uint streamIndex,int width,int height,int rotation)
         {
@@ -230,6 +239,61 @@ namespace Vurst.Camera
             else for(int y=0;y<height;y++)Marshal.Copy(IntPtr.Add(row0,checked(y*pitch)),rgba,y*rowBytes,rowBytes);
             // MF RGB32 is little-endian BGRX. The SDK expects RGBA8, opaque camera alpha.
             for(int i=0;i<rgba.Length;i+=4){byte b=rgba[i];rgba[i]=rgba[i+2];rgba[i+2]=b;rgba[i+3]=255;}
+        }
+    }
+
+    // COM callback follows the exact IMFSourceReaderCallback IUnknown ABI.
+    [ComVisible(true),Guid("deec8d99-fa1d-4d82-84c2-2c8969944867"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    public interface IMfReadCallback
+    {
+        [PreserveSig] int OnReadSample(int status,uint stream,uint flags,long timestamp,IntPtr sample);
+        [PreserveSig] int OnFlush(uint stream);
+        [PreserveSig] int OnEvent(uint stream,IntPtr mediaEvent);
+    }
+    [ComVisible(true),ClassInterface(ClassInterfaceType.None)]
+    public sealed class MfReadCallback : IMfReadCallback, IDisposable
+    {
+        readonly object _gate=new object();
+        readonly ManualResetEventSlim _ready=new ManualResetEventSlim(false),_flushed=new ManualResetEventSlim(false);
+        bool _accept=true,_disposed,_hasResult;
+        int _status;
+        uint _stream,_flags;
+        IntPtr _sample;
+        public int OnReadSample(int status,uint stream,uint flags,long timestamp,IntPtr sample)
+        {
+            lock(_gate)
+            {
+                if(!_accept||_disposed)return 0;
+                // One outstanding request; retain the borrowed sample before returning.
+                if(_hasResult)return 0;
+                if(status>=0&&sample!=IntPtr.Zero){MfNative.AddRef(sample);_sample=sample;}
+                _status=status;_stream=stream;_flags=flags;_hasResult=true;_ready.Set();
+                return 0;
+            }
+        }
+        public int OnFlush(uint stream){lock(_gate){if(!_disposed)_flushed.Set();}return 0;}
+        public int OnEvent(uint stream,IntPtr mediaEvent)=>0;
+        internal bool Wait(int milliseconds)=>_ready.Wait(milliseconds);
+        internal void Take(out int status,out uint stream,out uint flags,out IntPtr sample)
+        {
+            lock(_gate)
+            {
+                if(!_hasResult)throw new InvalidOperationException("No reader result.");
+                status=_status;stream=_stream;flags=_flags;sample=_sample;_sample=IntPtr.Zero;_hasResult=false;_ready.Reset();
+            }
+        }
+        internal void Cancel()
+        {
+            lock(_gate){_accept=false;_hasResult=false;MfNative.Release(ref _sample);_ready.Reset();}
+        }
+        internal bool WaitForFlush(int milliseconds)=>_flushed.Wait(milliseconds);
+        public void Dispose()
+        {
+            lock(_gate)
+            {
+                if(_disposed)return;
+                Cancel();_disposed=true;_ready.Dispose();_flushed.Dispose();
+            }
         }
     }
 }
