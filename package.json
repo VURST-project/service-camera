@@ -1,0 +1,14 @@
+{
+  "name": "com.vurst.service-camera",
+  "version": "0.1.0-preview.1",
+  "displayName": "VURST Camera Service",
+  "description": "Official local webcam driver and typed camera frame pipeline.",
+  "unity": "6000.0",
+  "license": "MIT",
+  "dependencies": {
+    "com.vurst.plugin-sdk": "0.1.0-preview.2"
+  },
+  "author": {
+    "name": "VURST Project"
+  }
+}

@@ -1,0 +1,20 @@
+name: Camera service contracts
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  contracts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: VURST-service-camera
+      - uses: actions/checkout@v4
+        with:
+          repository: VURST-project/plugin-sdk
+          ref: f5618f145af71188071b0eeacd26af49aa6e378c
+          path: VURST-plugin-sdk
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - run: dotnet run --project 'VURST-service-camera/Tests~/CameraTests/CameraTests.csproj' --configuration Release

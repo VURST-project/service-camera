@@ -1,0 +1,7 @@
+{
+  "name": "Vurst.Camera",
+  "rootNamespace": "Vurst.Camera",
+  "references": [
+    "Vurst.PluginSdk"
+  ]
+}
