@@ -1,6 +1,6 @@
 {
   "name": "com.vurst.service-camera",
-  "version": "0.1.0-preview.1",
+  "version": "0.1.0-preview.2",
   "displayName": "VURST Camera Service",
   "description": "Official local webcam driver and typed camera frame pipeline.",
   "unity": "6000.0",

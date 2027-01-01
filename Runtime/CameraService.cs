@@ -23,6 +23,10 @@ namespace Vurst.Camera
         public ServiceDescriptor Descriptor { get; } = new ServiceDescriptor(
             "vurst.camera.local", new Version(0,1,0), new Version(0,1,0), "camera.rgba8");
         public bool IsRunning => !_disposed && _driver.IsRunning;
+        public CameraIntrinsics? Intrinsics => IsRunning ? (_driver as ICameraMetadataProvider)?.Intrinsics : null;
+        public string CameraProviderName => IsRunning ? (_driver as ICameraMetadataProvider)?.CameraProviderName ?? "Camera" : "";
+        public string CameraStatus => (_driver as ICameraStatusProvider)?.CameraStatus ?? (IsRunning ? "Camera active" : "Camera off");
+        public bool IsStopping => (_driver as ICameraStatusProvider)?.IsStopping ?? false;
         public CameraService(ICameraDriver driver, ServicePipeline<CameraFrame> pipeline = null)
         {
             _driver = driver ?? throw new ArgumentNullException(nameof(driver));
